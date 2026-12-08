@@ -14,10 +14,12 @@
     cutoffTime: null,
     baselineAverage: null,
     targetPercent: 15,
-    bannerDismissed: false
+    bannerDismissed: false,
+    adminPinHash: null
   });
 
   let state = readState();
+  let adminAuthenticated = false;
   let toastTimer;
   const $ = (selector, root = document) => root.querySelector(selector);
   const $$ = (selector, root = document) => [...root.querySelectorAll(selector)];
@@ -102,7 +104,8 @@
   }
 
   function setView(name) {
-    const labels = { overview: 'Overview', orders: 'Student orders', waste: 'Service & waste', insights: 'Insights' };
+    if (['overview', 'waste', 'insights'].includes(name) && !adminAuthenticated) name = 'login';
+    const labels = { overview: 'Staff overview', orders: 'Student orders', waste: 'Service & waste', insights: 'Insights', login: 'Admin login' };
     $$('.page-view').forEach(view => {
       const active = view.id === `view-${name}`;
       view.classList.toggle('active', active);
@@ -111,6 +114,24 @@
     $$('.nav-link').forEach(button => button.classList.toggle('active', button.dataset.view === name));
     $('#breadcrumbCurrent').textContent = labels[name] || 'Overview';
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function renderAdminAccess() {
+    const isSetup = !state.adminPinHash;
+    $('#pinSetupPanel').hidden = !isSetup;
+    $('#pinLoginPanel').hidden = isSetup;
+    $$('[data-staff-only]').forEach(element => { element.hidden = !adminAuthenticated; });
+    const adminNav = $('#navAdmin');
+    adminNav.hidden = adminAuthenticated;
+  }
+
+  async function hashAdminPin(pin) {
+    if (globalThis.crypto?.subtle && typeof TextEncoder !== 'undefined') {
+      const bytes = new TextEncoder().encode(`sprout-prototype:${pin}`);
+      const digest = await globalThis.crypto.subtle.digest('SHA-256', bytes);
+      return [...new Uint8Array(digest)].map(byte => byte.toString(16).padStart(2, '0')).join('');
+    }
+    return `demo-${[...pin].reverse().join('')}`;
   }
 
   function ordersFor(day) {
@@ -179,7 +200,7 @@
     $('#todayMenu').innerHTML = state.menu.length ? state.menu.slice(0, 4).map((item, index) => {
       const count = dayOrders.filter(order => order.itemId === item.id).reduce((sum, entry) => sum + entry.quantity, 0);
       return `<div class="today-menu-row"><span class="dish-thumb">${item.icon || ['🥗', '🌯', '🍋', '🍲'][index % 4]}</span><span class="dish-info"><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.note || 'Canteen menu item')}</small></span><span class="dish-orders">${count} ordered</span></div>`;
-    }).join('') : '<div class="empty-inline">No menu items yet. Add dishes in Student orders.</div>';
+    }).join('') : '<div class="empty-inline">No menu items yet. Add dishes from Staff menu tools.</div>';
 
     const activity = [
       ...dayOrders.map(order => ({ type: 'order', time: order.createdAt, text: `<strong>${escapeHtml(order.quantity)} portion${order.quantity === 1 ? '' : 's'}</strong> pre-ordered · ${escapeHtml(itemName(order.itemId))}` })),
@@ -202,14 +223,12 @@
     else if (!isOpen) orderNote.textContent = `Pre-orders closed at ${formatCutoff(state.cutoffTime)}. Change the cut-off in the overview if needed.`;
     else if (day === localDateKey() && state.cutoffTime) orderNote.textContent = `Pre-orders are open until ${formatCutoff(state.cutoffTime)}.`;
     else if (day > localDateKey() && state.cutoffTime) orderNote.textContent = `Pre-orders open for this service day; the cut-off is ${formatCutoff(state.cutoffTime)}.`;
-    else orderNote.textContent = 'No cut-off set yet. Set one in the overview, or leave orders open for this prototype.';
+    else orderNote.textContent = 'Orders are open for this prototype. Canteen staff can set a cut-off in Admin.';
     $('#menuCount').textContent = `${items.length} dish${items.length === 1 ? '' : 'es'}`;
-    $('#orderPageCount').textContent = total;
     $('#orderMenuCards').innerHTML = items.length ? items.map((item, index) => {
-      const ordered = dayOrders.filter(order => order.itemId === item.id).reduce((sum, order) => sum + order.quantity, 0);
-      return `<article class="order-menu-card"><div class="order-menu-top"><span class="dish-illustration">${item.icon || ['🥗', '🌯', '🍋', '🍲'][index % 4]}</span><span class="order-dish-copy"><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.note || 'Choose small or regular')}</small></span></div><div class="order-card-footer"><span>Small · Regular</span><strong>${ordered} ordered</strong></div></article>`;
-    }).join('') : '<div class="history-empty">No dishes on the menu. Add a dish to accept pre-orders.</div>';
-    $('#menuManageList').innerHTML = items.length ? items.map(item => `<span class="menu-manage-chip"><span>${escapeHtml(item.name)}</span><button type="button" data-remove-menu="${escapeHtml(item.id)}" aria-label="Remove ${escapeHtml(item.name)} from menu">×</button></span>`).join('') : '<span class="empty-inline">The menu is empty. Add your first dish.</span>';
+      return `<article class="order-menu-card"><div class="order-menu-top"><span class="dish-illustration">${item.icon || ['🥗', '🌯', '🍋', '🍲'][index % 4]}</span><span class="order-dish-copy"><strong>${escapeHtml(item.name)}</strong><small>${escapeHtml(item.note || 'Choose small or regular')}</small></span></div><div class="order-card-footer"><span>Small · Regular</span><strong>Available to pre-order</strong></div></article>`;
+    }).join('') : '<div class="history-empty">No dishes on the menu yet. Check back after canteen staff updates it.</div>';
+    $('#menuManageList').innerHTML = items.length ? items.map(item => `<span class="menu-manage-chip"><span>${escapeHtml(item.name)}</span><button type="button" data-remove-menu="${escapeHtml(item.id)}" aria-label="Remove ${escapeHtml(item.name)} from menu">×</button></span>`).join('') : '<span class="empty-inline">The menu is empty. Add dishes from the staff area.</span>';
   }
 
   function renderService() {
@@ -377,7 +396,6 @@
   });
 
   $('#openMenuDialog').addEventListener('click', () => $('#menuDialog').showModal());
-  $('#openMenuDialogSecondary').addEventListener('click', () => $('#menuDialog').showModal());
   $('#cancelMenuDialog').addEventListener('click', () => $('#menuDialog').close());
   $('#menuForm').addEventListener('submit', event => {
     event.preventDefault();
@@ -444,6 +462,53 @@
     showToast('Activity cleared. Your menu and buffer are unchanged.');
   });
 
+  $('#adminSetupForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    if (state.adminPinHash) return;
+    const pin = $('#setupPin').value;
+    const confirmation = $('#setupPinConfirm').value;
+    if (!/^\d{4,12}$/.test(pin)) {
+      showToast('Choose a PIN with 4 to 12 digits.');
+      return;
+    }
+    if (pin !== confirmation) {
+      showToast('The PINs do not match.');
+      return;
+    }
+    state.adminPinHash = await hashAdminPin(pin);
+    persist();
+    adminAuthenticated = true;
+    renderAdminAccess();
+    setView('overview');
+    showToast('Staff PIN created for this browser.');
+  });
+
+  $('#adminLoginForm').addEventListener('submit', async event => {
+    event.preventDefault();
+    const pin = $('#loginPin').value;
+    if (!state.adminPinHash || await hashAdminPin(pin) !== state.adminPinHash) {
+      $('#loginPin').value = '';
+      showToast('That staff PIN doesn’t match this browser.');
+      return;
+    }
+    adminAuthenticated = true;
+    renderAdminAccess();
+    setView('overview');
+    $('#loginPin').value = '';
+    showToast('Signed in to the staff area.');
+  });
+
+  $('#adminSignOut').addEventListener('click', () => {
+    adminAuthenticated = false;
+    $('#serviceDate').value = localDateKey();
+    renderAdminAccess();
+    renderAll();
+    setView('orders');
+    showToast('Signed out. Student ordering stays open.');
+  });
+
+  renderAdminAccess();
+  setView('orders');
   persist();
   renderAll();
 })();
